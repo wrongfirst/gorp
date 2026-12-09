@@ -2,27 +2,24 @@ import { siteConfig } from '../core/siteConfig';
 import type { Extension } from '@codemirror/state';
 import type { CodeRunner } from '../core/types';
 import type { LanguageMetadata } from './types';
-import { createDynamicLanguageLinter, setLanguageRunnerLookup } from './lint-helper';
 
-// Discover metadata and syntax extensions synchronously for immediate UI rendering
+// Discover metadata synchronously for immediate UI rendering
 const metadataModules = import.meta.glob<{ metadata?: LanguageMetadata; default?: LanguageMetadata }>(
   './*/metadata.ts',
   { eager: true }
 );
 
-// Discover adapters as lazy dynamic imports (loaded on-demand for enabled languages)
+// Discover adapters, syntax, and linters lazily (loaded on-demand for active language)
 const adapterModules = import.meta.glob<{ runner?: CodeRunner; default?: CodeRunner;[key: string]: any }>(
   './*/adapter.ts'
 );
 
 const syntaxModules = import.meta.glob<{ syntaxExtension?: Extension; lintExtension?: Extension; default?: Extension }>(
-  './*/syntax.ts',
-  { eager: true }
+  './*/syntax.ts'
 );
 
 const linterModules = import.meta.glob<{ lintExtension?: Extension; default?: Extension }>(
-  './*/linter.ts',
-  { eager: true }
+  './*/linter.ts'
 );
 
 // Maps for metadata, syntax, and linters
@@ -40,20 +37,6 @@ for (const path in metadataModules) {
 
   if (metadata) {
     metadataMap.set(langId, metadata);
-  }
-
-  const syntaxPath = `./${langId}/syntax.ts`;
-  const syntaxMod = syntaxModules[syntaxPath];
-  const syntax = syntaxMod ? (syntaxMod.syntaxExtension || syntaxMod.default) : undefined;
-  if (syntax) {
-    syntaxMap.set(langId, syntax);
-  }
-
-  const linterPath = `./${langId}/linter.ts`;
-  const linterMod = linterModules[linterPath];
-  const linter = linterMod ? (linterMod.lintExtension || linterMod.default) : undefined;
-  if (linter) {
-    linterMap.set(langId, linter);
   }
 }
 
@@ -182,7 +165,16 @@ export function getLoadedLanguageRunner(id: string): CodeRunner | null {
   return runnerCache.get(id) || null;
 }
 
-setLanguageRunnerLookup(getLoadedLanguageRunner);
+let lintHelperPromise: Promise<typeof import('./lint-helper')> | null = null;
+function loadLintHelper(): Promise<typeof import('./lint-helper')> {
+  if (!lintHelperPromise) {
+    lintHelperPromise = import('./lint-helper').then((mod) => {
+      mod.setLanguageRunnerLookup(getLoadedLanguageRunner);
+      return mod;
+    });
+  }
+  return lintHelperPromise;
+}
 
 export async function loadLanguageRunner(id: string): Promise<CodeRunner> {
   if (!enabledLanguageIds.includes(id)) {
@@ -225,18 +217,43 @@ export async function loadLanguageRunner(id: string): Promise<CodeRunner> {
   return promise;
 }
 
-export function getLanguageLinter(id: string): Extension | undefined {
+export async function loadLanguageLinter(id: string): Promise<Extension | undefined> {
   if (linterMap.has(id)) {
     return linterMap.get(id);
   }
+
+  const linterPath = `./${id}/linter.ts`;
+  const linterLoader = linterModules[linterPath];
+  if (linterLoader) {
+    const linterMod = await linterLoader();
+    const linter = linterMod.lintExtension || linterMod.default;
+    if (linter) {
+      linterMap.set(id, linter);
+      return linter;
+    }
+  }
+
+  const { createDynamicLanguageLinter } = await loadLintHelper();
   const autoLinter = createDynamicLanguageLinter(id);
   linterMap.set(id, autoLinter);
   return autoLinter;
 }
 
-export function getLanguageExtension(id: string): Extension {
-  const syntax = syntaxMap.get(id);
-  const linter = getLanguageLinter(id);
+export async function loadLanguageExtension(id: string): Promise<Extension> {
+  let syntax = syntaxMap.get(id);
+  if (!syntax) {
+    const syntaxPath = `./${id}/syntax.ts`;
+    const syntaxLoader = syntaxModules[syntaxPath];
+    if (syntaxLoader) {
+      const syntaxMod = await syntaxLoader();
+      syntax = syntaxMod.syntaxExtension || syntaxMod.default;
+      if (syntax) {
+        syntaxMap.set(id, syntax);
+      }
+    }
+  }
+
+  const linter = await loadLanguageLinter(id);
   const extensions: Extension[] = [];
   if (syntax) extensions.push(syntax);
   if (linter) extensions.push(linter);

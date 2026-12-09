@@ -35,16 +35,10 @@ export function ensureSettingsDecrypted(storeApi?: DecryptStoreTarget): Promise<
     return decryptionPromise;
   }
   const target = storeApi || defaultStoreApi;
-  if (target) {
-    return decryptStoredSettings(target);
+  if (!target) {
+    return Promise.resolve();
   }
-  decryptionPromise = (async () => {
-    const { store } = await import('../../store');
-    await decryptStoredSettings(store);
-  })().finally(() => {
-    decryptionPromise = null;
-  });
-  return decryptionPromise;
+  return decryptStoredSettings(target);
 }
 
 export async function decryptStoredSettings(storeApi: DecryptStoreTarget): Promise<void> {

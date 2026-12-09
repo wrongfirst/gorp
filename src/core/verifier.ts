@@ -1,5 +1,10 @@
-import { exercises } from '../exercises/exercise-registry';
-import { getExerciseVariant, Exercise } from './types';
+import {
+  exercises,
+  getExerciseAvailableLanguages,
+  loadExerciseVariant,
+  loadProblemDescription,
+} from '../exercises/exercise-registry';
+import type { Exercise } from './types';
 import { loadLanguageRunner } from '../languages/language-registry';
 
 export type VerificationStatus = 'passed' | 'failed' | 'error' | 'missing_solution';
@@ -50,12 +55,15 @@ async function verifySingleExercise(
   exercise: Exercise,
   languageId: string
 ): Promise<VerificationItemResult> {
-  const variant = getExerciseVariant(exercise, languageId);
+  const [variant, description] = await Promise.all([
+    loadExerciseVariant(exercise.id, languageId, { includeSolution: true }),
+    loadProblemDescription(exercise.id),
+  ]);
   const baseResult: Omit<VerificationItemResult, 'status' | 'durationMs'> = {
     exerciseId: exercise.id,
     exerciseTitle: exercise.title,
     languageId,
-    description: exercise.description,
+    description,
     solutionCode: variant.solutionCode || '',
     testCode: variant.testCode || ''
   };
@@ -135,7 +143,7 @@ export async function runVerification(options: VerificationOptions = {}): Promis
   const queue: Array<{ exercise: Exercise; languageId: string }> = [];
 
   for (const ex of targetExercises) {
-    const availableLangs = Object.keys(ex.variants || {});
+    const availableLangs = getExerciseAvailableLanguages(ex.id);
     const targetLangs = languageId
       ? (availableLangs.includes(languageId) ? [languageId] : [])
       : availableLangs;

@@ -437,8 +437,11 @@ export function initCourseSwitcher(onNavigateFirst: () => void): void {
         applyManifest(cached);
     }
 
-    // Lazily fetch & revalidate directory.json without blocking startup
-    window.setTimeout(() => {
+    // Lazily fetch & revalidate directory.json on idle or first trigger hover/focus
+    let revalidateStarted = false;
+    const triggerRevalidate = () => {
+        if (revalidateStarted) return;
+        revalidateStarted = true;
         void fetchDirectoryManifest(directoryUrl).then((manifest) => {
             if (!manifest) return;
             const sections = getVisibleSections(manifest);
@@ -450,5 +453,14 @@ export function initCourseSwitcher(onNavigateFirst: () => void): void {
             writeSessionCache(directoryUrl, manifest);
             applyManifest(manifest);
         });
-    }, 0);
+    };
+
+    trigger.addEventListener('pointerenter', triggerRevalidate, { once: true });
+    trigger.addEventListener('focus', triggerRevalidate, { once: true });
+
+    if ('requestIdleCallback' in window) {
+        (window as any).requestIdleCallback(triggerRevalidate, { timeout: 4000 });
+    } else {
+        setTimeout(triggerRevalidate, 2000);
+    }
 }

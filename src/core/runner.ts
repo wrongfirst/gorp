@@ -1,9 +1,7 @@
 import { store } from './store';
-import { exercises } from '../exercises/exercise-registry';
-import { getExerciseVariant } from './types';
+import { exercises, loadExerciseVariant } from '../exercises/exercise-registry';
 import { getCode } from './editor';
 import { status } from '../ui/status';
-import { confetti } from '../ui/confetti';
 import { showPopup } from '../ui/popup';
 import { elements } from './elements';
 import { activeRunner } from '../language';
@@ -66,7 +64,7 @@ class Orchestrator {
 
         const targetLessonSlug = activeLessonSlug;
         const targetLanguageId = currentLanguageId;
-        const exerciseVariant = getExerciseVariant(currentEx, currentLanguageId);
+        const exerciseVariant = await loadExerciseVariant(activeLessonSlug, currentLanguageId);
 
         //prepare ui
         this.setRunningState(true);
@@ -146,7 +144,7 @@ class Orchestrator {
         store.getState().markComplete(slug);
 
         if (!alreadyCompleted) {
-            confetti();
+            void import('../ui/confetti').then((m) => m.confetti()).catch(() => { });
         } else {
             showPopup('Passed!');
         }

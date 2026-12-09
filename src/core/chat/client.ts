@@ -64,7 +64,7 @@ export function streamCompletion(options: StreamOptions): Stream.Stream<string, 
       }
 
       const endpoint = getChatCompletionsUrl(settings.baseUrl);
-      const { systemPrompt } = buildSystemPrompt();
+      const { systemPrompt } = yield* Effect.promise(() => buildSystemPrompt());
 
       // Retrieve past messages for the active conversation of this exercise
       const convId = conversationId || state.activeConversationId[activeLessonSlug];
@@ -79,7 +79,7 @@ export function streamCompletion(options: StreamOptions): Stream.Stream<string, 
       const isAlreadyInHistory =
         lastMsg && lastMsg.role === 'user' && lastMsg.content === userPrompt;
 
-      const enrichedUserPrompt = formatUserPromptWithContext(userPrompt);
+      const enrichedUserPrompt = yield* Effect.promise(() => formatUserPromptWithContext(userPrompt));
       const outgoingHistory = [...history];
       if (isAlreadyInHistory) {
         outgoingHistory[outgoingHistory.length - 1] = {

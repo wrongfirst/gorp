@@ -1,7 +1,5 @@
-import { runner } from '../core/runner';
 import { elements } from '../core/elements';
 import { store } from '../core/store';
-import { focusEditor, formatEditorCode } from '../core/editor';
 import { toggleSidebar } from './sidebar';
 import { showPopup } from './popup';
 import { ICONS } from './icons';
@@ -14,6 +12,8 @@ let shortcutsModal: ModalController | null = null;
 
 const loadCommandPalette = createLazyLoader(() => import('./commandPalette'));
 const loadChatPanel = createLazyLoader(() => import('./chatPanel'));
+const loadRunner = createLazyLoader(() => import('../core/runner'));
+const loadEditor = createLazyLoader(() => import('../core/editor'));
 
 interface Shortcut {
     action: string;
@@ -77,7 +77,7 @@ export function initShortcuts() {
             e.preventDefault();
             e.stopPropagation();
             if (!elements.runBtn.disabled) {
-                runner.run();
+                void loadRunner().then((m) => m.runner.run());
             }
             return;
         }
@@ -86,7 +86,7 @@ export function initShortcuts() {
         if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'e' || e.key === 'E')) {
             e.preventDefault();
             e.stopPropagation();
-            focusEditor();
+            void loadEditor().then((m) => m.focusEditor());
             return;
         }
 
@@ -108,10 +108,12 @@ export function initShortcuts() {
         if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'f' || e.key === 'F')) {
             e.preventDefault();
             e.stopPropagation();
-            const success = formatEditorCode();
-            if (success) {
-                showPopup('Code formatted');
-            }
+            void loadEditor().then((m) => {
+                const success = m.formatEditorCode();
+                if (success) {
+                    showPopup('Code formatted');
+                }
+            });
             return;
         }
 

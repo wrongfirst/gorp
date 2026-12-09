@@ -1,5 +1,6 @@
 import { store } from '../core/store';
 import { getEnabledLanguages } from '../languages/language-registry';
+import { getExerciseAvailableLanguages } from '../exercises/exercise-registry';
 import { Exercise } from '../core/types';
 import { elements } from '../core/elements';
 import { ICONS } from './icons';
@@ -27,11 +28,9 @@ export function renderLanguageSelector(container: HTMLElement, currentExercise: 
     const { currentLanguageId } = store.getState();
 
     // Check which languages are available for the current exercise
+    const availableLangIds = currentExercise ? getExerciseAvailableLanguages(currentExercise.id) : null;
     const availableLanguages = enabledLanguages.map(lang => {
-        let isAvailable = true;
-        if (currentExercise?.variants) {
-            isAvailable = lang.id in currentExercise.variants;
-        }
+        const isAvailable = availableLangIds ? availableLangIds.includes(lang.id) : true;
         return {
             ...lang,
             isAvailable

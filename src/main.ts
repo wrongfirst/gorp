@@ -1,14 +1,17 @@
 import './input.css';
 import { store, ensureSettingsDecrypted } from './core/store';
-import { exercises, curriculum, getExerciseDisplayNumber } from './exercises/exercise-registry';
-import { getExerciseVariant } from './core/types';
-import { loadExerciseCode, setEditorCode, updateEditorTheme, getCode, formatEditorCode } from './core/editor';
+import {
+    exercises,
+    curriculum,
+    getExerciseDisplayNumber,
+    loadProblemDescription,
+    loadExerciseTemplate,
+} from './exercises/exercise-registry';
 import { parseMarkdown, escapeHtml } from './core/markdown';
 import { renderMath } from './core/math';
 
 //module imports
 import { elements } from './core/elements';
-import { runner } from './core/runner';
 
 //ui
 import { ICONS } from './ui/icons';
@@ -27,15 +30,40 @@ import { setupFormatCodeButton } from './ui/formatCode';
 import { initShortcuts } from './ui/shortcuts';
 import { createLazyLoader } from './ui/lazy';
 import { renderLanguageSelector } from './ui/languageSelector';
-import { getLanguageExtension, prefetchInactiveLanguageAssets } from './languages/language-registry';
-import { activeRunner } from './language';
+import { loadLanguageExtension, prefetchInactiveLanguageAssets } from './languages/language-registry';
 
 //freeze fetch to prevent monkey-patching by injected scripts 
 Object.defineProperty(window, 'fetch', { value: window.fetch, writable: false, configurable: false });
 
+//lazy loaders for Wave 2 (editor + syntax) and Wave 3 (runner + highlighter)
+type EditorModule = typeof import('./core/editor');
+let loadedEditorModule: EditorModule | null = null;
+const loadEditor = createLazyLoader(async () => {
+    const mod = await import('./core/editor');
+    loadedEditorModule = mod;
+    return mod;
+});
+const loadRunner = createLazyLoader(() => import('./core/runner'));
+const loadLanguageModule = createLazyLoader(() => import('./language'));
+const loadHighlighter = createLazyLoader(() => import('./core/highlighter'));
+
+function loadGoogleFontsAsync(): void {
+    const href = 'https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap';
+    if (document.querySelector(`link[href="${href}"]`)) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = href;
+    document.head.appendChild(link);
+}
+
 //initialisation
 initBranding();
 initShortcuts();
+
+//render Run button icon immediately in Wave 1 (disabled until Wave 3 runner is ready)
+if (elements.runBtn) {
+    elements.runBtn.innerHTML = `<span class="btn-icon-accent">${ICONS.STOP}</span><span>Run</span>`;
+}
 
 //lazy-loaded modals: render visible chrome icons immediately, load modules on first click
 if (elements.settingsBtn) {
@@ -77,7 +105,7 @@ initSidebar();
 
 //theme
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
-    updateEditorTheme(e.matches);
+    loadedEditorModule?.updateEditorTheme(e.matches);
     render();
 });
 
@@ -86,6 +114,80 @@ let lastRenderedExerciseId: string | null = null;
 let lastRenderedLanguageId: string | null = null;
 let lastRenderedCompletedIds: string[] = [];
 let lastRenderedUserCode: string | null = null;
+let descriptionRenderSeq = 0;
+let editorSyncSeq = 0;
+let wave2Scheduled = false;
+
+async function syncEditorForCurrentExercise(
+    exerciseId: string,
+    languageId: string,
+    seq: number
+): Promise<void> {
+    const [editorMod, initialCode, languageExtension] = await Promise.all([
+        loadEditor(),
+        loadExerciseTemplate(exerciseId, languageId),
+        loadLanguageExtension(languageId),
+    ]);
+
+    if (seq !== editorSyncSeq) return;
+    const { activeLessonSlug, currentLanguageId } = store.getState();
+    if (activeLessonSlug !== exerciseId || currentLanguageId !== languageId) return;
+
+    const code = store.getState().getUserCode(exerciseId, languageId) || initialCode;
+    lastRenderedUserCode = code;
+    editorMod.loadExerciseCode(exerciseId, languageId, code, languageExtension);
+}
+
+function schedulePostWave1Boot(): void {
+    if (wave2Scheduled) return;
+    wave2Scheduled = true;
+
+    const startDeferredWaves = () => {
+        // Non-blocking Google Fonts swap
+        loadGoogleFontsAsync();
+
+        // Wave 2: mount CodeMirror editor with active exercise template + language syntax/linter
+        const { activeLessonSlug, currentLanguageId } = store.getState();
+        const seq = ++editorSyncSeq;
+
+        // Wave 3: initialize language runner after Wave 2 editor mount completes,
+        // then schedule background prefetch for inactive languages
+        const startWave3 = () => {
+            void Promise.all([loadRunner(), loadLanguageModule()])
+                .then(([{ runner }, { activeRunner }]) => {
+                    runner.init();
+                    return activeRunner.whenReady?.();
+                })
+                .then(() => {
+                    const scheduleBackgroundPrefetch = () => {
+                        const currentLang = store.getState().currentLanguageId;
+                        prefetchInactiveLanguageAssets(currentLang).catch(() => { });
+                    };
+
+                    if ('requestIdleCallback' in window) {
+                        (window as any).requestIdleCallback(scheduleBackgroundPrefetch, { timeout: 8000 });
+                    } else {
+                        setTimeout(scheduleBackgroundPrefetch, 2000);
+                    }
+                })
+                .catch((err) => {
+                    console.warn('[main] Active runner initialization or prefetch deferred:', err);
+                });
+        };
+
+        void syncEditorForCurrentExercise(activeLessonSlug, currentLanguageId, seq)
+            .catch((err) => {
+                console.warn('[main] Wave 2 editor mount failed:', err);
+            })
+            .finally(startWave3);
+    };
+
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => startDeferredWaves());
+    } else {
+        setTimeout(startDeferredWaves, 0);
+    }
+}
 
 function render() {
     const { activeLessonSlug, currentLanguageId, completedSlugs } = store.getState();
@@ -97,8 +199,8 @@ function render() {
     const currentEx = exercises.find(e => e.id === activeLessonSlug);
     if (!currentEx) return;
 
-    const exerciseVariant = getExerciseVariant(currentEx, currentLanguageId);
-    const currentUserCode = store.getState().getUserCode(activeLessonSlug, currentLanguageId) || exerciseVariant.initialCode;
+    const savedUserCode = store.getState().getUserCode(activeLessonSlug, currentLanguageId);
+    const currentUserCode = savedUserCode || currentEx.variants?.[currentLanguageId]?.initialCode || '';
 
     const isInitial = prevExerciseId === null || prevLanguageId === null;
     const isExerciseChanged = prevExerciseId !== null && activeLessonSlug !== prevExerciseId;
@@ -119,16 +221,30 @@ function render() {
 
     // If exercise or language changed (or initial load), update problem statement, language selector and editor
     if (isInitial || isExerciseChanged || isLanguageChanged) {
-        //render description
-        const descHtml = parseMarkdown(currentEx.description);
         const displayNum = getExerciseDisplayNumber(currentEx.id);
         const headerTitle = displayNum ? `${displayNum} ${currentEx.title}` : currentEx.title;
         const titleHtml = `<h1 class="text-2xl md:text-3xl font-bold mb-4 md:mb-6 text-fg-primary">${escapeHtml(headerTitle)}</h1>`;
-        const fullContent = titleHtml + descHtml;
 
-        if (elements.description.desktop) {
-            elements.description.desktop.innerHTML = fullContent;
-            renderMath(elements.description.desktop);
+        if (isInitial || isExerciseChanged) {
+            const seq = ++descriptionRenderSeq;
+            const renderDescriptionContent = (markdown: string) => {
+                if (seq !== descriptionRenderSeq || !elements.description.desktop) return;
+                const descHtml = parseMarkdown(markdown);
+                elements.description.desktop.innerHTML = titleHtml + descHtml;
+                renderMath(elements.description.desktop);
+                // Progressively highlight fenced code blocks after paint
+                const targetEl = elements.description.desktop;
+                void loadHighlighter().then((m) => m.highlightCodeBlocksInElement(targetEl));
+            };
+
+            if (currentEx.description) {
+                renderDescriptionContent(currentEx.description);
+            } else {
+                if (elements.description.desktop) {
+                    elements.description.desktop.innerHTML = titleHtml;
+                }
+                void loadProblemDescription(currentEx.id).then(renderDescriptionContent);
+            }
         }
 
         if (isExerciseChanged && elements.chat.scrollContainer) {
@@ -146,21 +262,27 @@ function render() {
 
         //language selector
         renderLanguageSelector(elements.languageSelectorContainer, currentEx);
-        const languageExtension = getLanguageExtension(currentLanguageId);
 
-        //initialize editor with user code (loadExerciseCode automatically saves prior context)
-        loadExerciseCode(activeLessonSlug, currentLanguageId, currentUserCode, languageExtension);
+        // On initial load, defer editor + runner until after Wave 1 paints; on subsequent switches, sync immediately
+        if (isInitial) {
+            schedulePostWave1Boot();
+        } else {
+            const seq = ++editorSyncSeq;
+            void syncEditorForCurrentExercise(activeLessonSlug, currentLanguageId, seq);
+        }
 
         //reset output on exercise or language switch
         if (isExerciseChanged || isLanguageChanged) {
             elements.output.textContent = "// Ready...";
-            if (activeRunner.getStatus?.() === 'ready') {
-                status.setReady();
-            }
+            void loadLanguageModule().then(({ activeRunner }) => {
+                if (activeRunner.getStatus?.() === 'ready') {
+                    status.setReady();
+                }
+            });
         }
-    } else if (isUserCodeChanged) {
+    } else if (isUserCodeChanged && loadedEditorModule) {
         // In-place update of editor code when store changes externally (e.g. backup restore or Gist pull)
-        setEditorCode(currentUserCode);
+        loadedEditorModule.setEditorCode(currentUserCode);
     }
 
     //sidebar & progress (updates on exercise switch or completion changes)
@@ -173,16 +295,18 @@ function render() {
 store.subscribe(render);
 
 //run button
-elements.runBtn.addEventListener('click', () => runner.run());
+elements.runBtn.addEventListener('click', () => {
+    void loadRunner().then((m) => m.runner.run());
+});
 
 //format button
 if (elements.formatCodeBtn) {
-    setupFormatCodeButton(elements.formatCodeBtn, () => formatEditorCode());
+    setupFormatCodeButton(elements.formatCodeBtn, () => loadedEditorModule?.formatEditorCode() ?? false);
 }
 
 //copy button
 if (elements.copyCodeBtn) {
-    setupCopyCodeButton(elements.copyCodeBtn, () => getCode());
+    setupCopyCodeButton(elements.copyCodeBtn, () => loadedEditorModule?.getCode() ?? '');
 }
 
 //reset button
@@ -191,10 +315,14 @@ if (elements.resetBtn) {
         const { activeLessonSlug, currentLanguageId } = store.getState();
         const currentEx = exercises.find(e => e.id === activeLessonSlug);
         if (!currentEx) return;
-        const exerciseVariant = getExerciseVariant(currentEx, currentLanguageId);
-        setEditorCode(exerciseVariant.initialCode);
-        store.getState().saveUserCode(activeLessonSlug, currentLanguageId, exerciseVariant.initialCode);
-        showPopup('Reset to starter code');
+        void Promise.all([
+            loadExerciseTemplate(activeLessonSlug, currentLanguageId),
+            loadEditor(),
+        ]).then(([initialCode, editorMod]) => {
+            editorMod.setEditorCode(initialCode);
+            store.getState().saveUserCode(activeLessonSlug, currentLanguageId, initialCode);
+            showPopup('Reset to starter code');
+        });
     });
 }
 
@@ -232,10 +360,7 @@ setupResize(elements.resize.dragHDesktop, elements.resize.paneProblem, 'horizont
 setupResize(elements.resize.dragVOutput, elements.resize.paneOutput, 'vertical', true);
 
 
-//startup
-runner.init();
-
-//setup initial state
+//startup: setup initial state before Wave 1 render
 const hashId = window.location.hash.slice(1);
 const storedExerciseId = store.getState().activeLessonSlug;
 
@@ -283,23 +408,5 @@ ensureSettingsDecrypted(store)
     })
     .catch((err) => {
         console.warn('[main] Startup decryption or sync check failed:', err);
-    });
-
-// Wait for active runner readiness, then schedule background asset prefetch for inactive languages
-activeRunner.whenReady?.()
-    .then(() => {
-        const scheduleBackgroundPrefetch = () => {
-            const currentLang = store.getState().currentLanguageId;
-            prefetchInactiveLanguageAssets(currentLang).catch(() => { });
-        };
-
-        if ('requestIdleCallback' in window) {
-            (window as any).requestIdleCallback(scheduleBackgroundPrefetch, { timeout: 8000 });
-        } else {
-            setTimeout(scheduleBackgroundPrefetch, 2000);
-        }
-    })
-    .catch((err) => {
-        console.warn('[main] Active runner initialization or prefetch deferred:', err);
     });
 

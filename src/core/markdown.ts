@@ -1,6 +1,5 @@
 import { Marked } from 'marked';
 import DOMPurify, { type Config } from 'dompurify';
-import { highlightCodeSnippet } from './highlighter';
 
 // DOMPurify configuration: allow safe formatting tags, block scripts/iframes/forms/event handlers
 const PURIFY_CONFIG: Config = {
@@ -70,9 +69,8 @@ const safeImageRenderer = ({ href, title, text }: { href: string; title?: string
 const descMarked = new Marked({
     renderer: {
         code({ text, lang }: { text: string; lang?: string }) {
-            const highlighted = highlightCodeSnippet(text, lang);
             const langClass = lang ? ` language-${escapeHtml(lang)}` : '';
-            return `<pre class="cm-static-code mb-4 p-3.5 overflow-x-auto font-mono leading-relaxed"><code class="hljs${langClass}">${highlighted}</code></pre>`;
+            return `<pre class="cm-static-code mb-4 p-3.5 overflow-x-auto font-mono leading-relaxed"><code class="hljs${langClass}">${escapeHtml(text)}</code></pre>`;
         },
         link: safeLinkRenderer,
         html({ text }: { text: string }) {
@@ -86,7 +84,6 @@ const chatMarked = new Marked({
     renderer: {
         code({ text, lang }: { text: string; lang?: string }) {
             const langClass = lang ? ` language-${escapeHtml(lang)}` : '';
-            const highlighted = highlightCodeSnippet(text.trim(), lang);
             return `
 <div class="code-block-container not-prose my-2 rounded-md overflow-hidden border border-border-default bg-bg-app text-left">
     <div class="flex items-center justify-between px-2.5 py-1 bg-bg-surface/90 border-b border-border-default text-[10px] text-fg-muted font-mono select-none">
@@ -95,7 +92,7 @@ const chatMarked = new Marked({
             <span>Copy</span>
         </button>
     </div>
-    <pre class="px-3 py-2 max-h-60 overflow-auto text-[length:var(--text-code-dense)] leading-snug font-mono m-0 bg-transparent"><code class="hljs${langClass}">${highlighted}</code></pre>
+    <pre class="px-3 py-2 max-h-60 overflow-auto text-[length:var(--text-code-dense)] leading-snug font-mono m-0 bg-transparent"><code class="hljs${langClass}">${escapeHtml(text.trim())}</code></pre>
 </div>`;
         },
         link: safeLinkRenderer,

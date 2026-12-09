@@ -1,7 +1,6 @@
 // src/core/chat/context.ts
 import { store } from '../store';
-import { exercises } from '../../exercises/exercise-registry';
-import { getExerciseVariant } from '../types';
+import { exercises, loadExerciseVariant, loadProblemDescription } from '../../exercises/exercise-registry';
 import { getCode, getFormattedLintMessages } from '../editor';
 import { elements } from '../elements';
 
@@ -17,13 +16,17 @@ export interface PromptContext {
  * starter code, test harness, linter diagnostics, runtime output,
  * and pedagogical instructions.
  */
-export function buildSystemPrompt(): PromptContext {
+export async function buildSystemPrompt(): Promise<PromptContext> {
   const { activeLessonSlug, currentLanguageId } = store.getState();
   const currentEx = exercises.find(e => e.id === activeLessonSlug);
 
   const exerciseTitle = currentEx?.title || 'Unknown Exercise';
-  const exerciseDesc = currentEx?.description || '';
-  const variant = currentEx ? getExerciseVariant(currentEx, currentLanguageId) : null;
+  const [exerciseDesc, variant] = currentEx
+    ? await Promise.all([
+        loadProblemDescription(currentEx.id),
+        loadExerciseVariant(currentEx.id, currentLanguageId),
+      ])
+    : ['', null];
 
   const starterCode = variant?.initialCode || '';
   const testCode = variant?.testCode || '';
@@ -106,10 +109,10 @@ function sanitizeContextBlock(content: string): string {
  * Enriches the outgoing user prompt with live editor code and recent output.
  * Attaches the current editor state directly to the user turn so the AI always observes the user's latest code.
  */
-export function formatUserPromptWithContext(userPrompt: string): string {
+export async function formatUserPromptWithContext(userPrompt: string): Promise<string> {
   const { activeLessonSlug, currentLanguageId } = store.getState();
   const currentEx = exercises.find(e => e.id === activeLessonSlug);
-  const variant = currentEx ? getExerciseVariant(currentEx, currentLanguageId) : null;
+  const variant = currentEx ? await loadExerciseVariant(currentEx.id, currentLanguageId) : null;
   const starterCode = variant?.initialCode || '';
   const userCode = getCode() || starterCode;
 
